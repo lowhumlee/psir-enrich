@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 
-The format broadly follows Keep a Changelog, and the project uses semantic versioning when formal releases are tagged. The package version is currently `0.4.0`; the top section describes changes already present on `main` after that release.
+The format broadly follows Keep a Changelog, and the project uses semantic versioning when formal releases are tagged. The package version is currently `0.5.0`; the top section describes changes already present on `main` after that release.
 
 ---
 
@@ -10,7 +10,21 @@ The format broadly follows Keep a Changelog, and the project uses semantic versi
 
 ### Added
 
-- **NCBI PubMed DOI fallback** after Clarivate Starter DOI lookup fails. PubMed-only DOI records can now receive:
+- **Publication-type enrichment (Tier P)** — resolves and writes the OMEGA `publication_type` term for supported types: `Abstract`, `Clinical case`, `Editorial`, `Erratum`, `Letter`, `Original article`, `Proceedings Paper`, and `Review`.
+  - A WoS `Meeting Abstract` document type overrides every other source, including PubMed, Scopus, existing types, and text cues. An existing `Abstract` confirmed by WoS `Abstract` is preserved without further checks; generic WoS `Abstract` alone does not override a different existing type.
+  - Otherwise PubMed classifications are authoritative when a PMID/DOI resolves; specific types such as `Review` take precedence over generic `Journal Article`.
+  - Otherwise WoS and Scopus document types are consolidated. OpenAlex work types are then checked via an existing `OpenAlexId` or DOI (no title search), only when higher-precedence sources did not produce a recognized type; specific OpenAlex types map to OMEGA, while generic `article` is ignored. An existing PSIR type is preserved ahead of heuristics; title, abstract, and keyword heuristics fill only an absent type.
+  - The text classifier combines review, clinical-case, and original-study signals across title, abstract, and keywords, with guards for protocol references/completed protocols, review-of-case-reports, and unsupported `Editorial note` wording.
+  - Unresolved records are now left blank instead of defaulting to `Original article`; the audit uses `publication_type_source = unresolved` and no publication-type element is inserted. Review title cues such as a leading `A review` or `Review of ...` are recognized.
+  - Preserves the canonical `systemName`, writes the canonical English `nameEN`, completes the OMEGA term structure, rewrites incorrect terms, and inserts missing ones.
+  - PubMed publication types are fetched through free NCBI E-utilities and OpenAlex work types through the free OpenAlex API, both using the configured contact email and including already-enriched records. WoS/Scopus document types are captured from lookups already being made and never trigger extra paid quota solely for type backfill.
+  - `Editorial note` has no supplied OMEGA term and is skipped.
+- **License tier (Tier L)** — combines article-level Crossref + Unpaywall lookup by DOI with journal-level open-access policy, keeping `article_level` and `journal_policy` separate in the audit and retaining both values on conflict.
+  - Precedence: unambiguous article-level licence (`crossref`/`unpaywall`), then the local ISSN/e-ISSN allowlist, then Jisc Open Policy Finder by SHERPA ID or ISSN/e-ISSN, otherwise `needs_review`. The allowlist seeds **Varna Medical Forum** (`1314-8338`, `2367-5519`) and **Scripta Scientifica Medica** (`0582-3250`, `1314-6408`) as `CC BY`, and **Journal of IMAB** (`1312-773X`) as `CC BY-SA`; unverified *Varna Medical Journal* is not mapped.
+  - Jisc lookups require an API key (`--jisc-api-key` / `JISC_API_KEY`); the optional keyless fallback reads public pages by SHERPA ID (`--license-policy-network`). Content is cached in SQLite by DOI, SHERPA ID and normalized ISSN with a 30-day default TTL.
+  - A specific article-level licence wins; if it differs from the journal policy, `policy_conflict` is set and both facts are preserved. Crossref/Unpaywall disagreements leave no article-level winner and can fall back to journal policy. A disagreement is recorded, never guessed.
+  - Writes the matching OMEGA `licence_type` term (`CC_BY`, `CC_BY_SA`, `CC_BY_ND`, `CC_BY_NC`, `CC_BY_NC_ND`, `CC_BY_NC_SA`, `otherOpenLicence`) into `<ns2:licence>`. Existing matching terms are skipped and differing terms overwritten; `closed`, `CC0`, generic-open article findings and terms without an OMEGA mapping are audited without being written as resolved licences. Records enriched by earlier runs are included.
+- NCBI PubMed DOI fallback after Clarivate Starter DOI lookup fails. PubMed-only DOI records can now receive:
   - `PubMedID = <PMID>`
   - `WoSId = MEDLINE:<PMID>`
 - Starter DOI lookup now tries `db=WOS` first and then `db=MEDLINE` before falling back to NCBI PubMed.
@@ -39,9 +53,15 @@ The format broadly follows Keep a Changelog, and the project uses semantic versi
   - `WOS_API_KEY`
   - `WOS_EXPANDED_API_KEY`
   - `NCBI_EMAIL`
+  - `OPENALEX_EMAIL` (license tier contact email)
+  - `JISC_API_KEY` (optional Open Policy Finder API key; the GUI can use public SHERPA-ID pages instead)
 
 ### Fixed
 
+- Publication-type resolution no longer assigns `Original article` when evidence is missing or only OpenAlex's generic `article` type is available; ambiguous records stay blank. Review detection now recognizes leading-title forms such as a paper titled `A review of ...`.
+- Publication-type resolution now preserves an existing PSIR type ahead of text heuristics. This fixes already-enriched records whose existing canonical `Abstract` record was incorrectly replaced by `Original article` when the WoS document type could not be retrieved because paid tiers were skipped. Heuristics now apply only when the type is absent.
+- Renamed `tests/test_enrich,py` → `tests/test_enrich.py` (the comma made pytest silently skip the whole file) and fixed the two stale tests it exposed.
+- Aligned package version: `__init__.py` and client `User-Agent` now report `0.5.0`, matching `pyproject.toml`.
 - Expanded funding extraction no longer crashes when `fund_ack` is `None` or malformed.
 - Clarified that `CABI` IDs may be stored as WoS IDs but are not eligible for Expanded `/id` lookup.
 - Updated test count and standard CI command to reflect the active test suite:

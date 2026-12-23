@@ -102,8 +102,17 @@ class TestEnrichOneScopus:
         assert "api_scopus_doi_articleNo" in s.actions
 
     def test_abstract_retrieval_when_id_known(self):
-        """When Scopus ID is known but abstract is missing, use Abstract Retrieval."""
-        s = self._make_state(existing_scopus="85028623301")
+        """When Scopus ID is known but abstract is missing, use Abstract Retrieval.
+
+        PMID and articleNo are already present here, so no Search call can
+        return anything new — the tier must jump straight to Abstract
+        Retrieval.
+        """
+        s = self._make_state(
+            existing_scopus="85028623301",
+            existing_pmid="12345678",
+            existing_articleNo="e70932",
+        )
         mock_client = MagicMock()
         mock_client.lookup_abstract.return_value = {
             "abstract": "This is the abstract.",
@@ -163,6 +172,36 @@ class TestRunEnrichment:
         assert result.n_articles == 1
         assert result.n_enriched == 0  # no API keys, nothing to enrich
 
+    def test_no_clients_constructed_without_credentials(self):
+        """Without API keys or emails, no network client is instantiated."""
+        xml = b"""<?xml version="1.0"?>
+        <collection xmlns:ns2="http://ii.pw.edu.pl/lib">
+            <ns2:article>
+                <id>UMV001</id>
+                <title>Test</title>
+                <doi>10.1016/j.test.2024.001</doi>
+            </ns2:article>
+        </collection>"""
+
+        with (
+            patch("psir_enrich.enrich.WosStarterClient") as starter_cls,
+            patch("psir_enrich.enrich.WosExpandedClient") as expanded_cls,
+            patch("psir_enrich.enrich.ScopusClient") as scopus_cls,
+            patch("psir_enrich.enrich.LicenseClient") as license_cls,
+            patch("psir_enrich.enrich.PubMedClient") as pubmed_cls,
+        ):
+            result = run_enrichment(xml)
+
+        assert result.n_enriched == 0
+        for client_cls in (
+            starter_cls,
+            expanded_cls,
+            scopus_cls,
+            license_cls,
+            pubmed_cls,
+        ):
+            client_cls.assert_not_called()
+
     def test_scopus_key_creates_client(self):
         """When scopus_api_key is provided, ScopusClient should be instantiated."""
         xml = b"""<?xml version="1.0"?>
@@ -178,6 +217,9 @@ class TestRunEnrichment:
             mock_scopus_cls.return_value = MagicMock()
             mock_scopus_cls.return_value.daily_count = 0
             mock_scopus_cls.return_value.errors = 0
+            mock_scopus_cls.return_value.lookup_by_doi.return_value = {
+                "_error": "No Scopus results found for DOI",
+            }
 
             result = run_enrichment(xml, scopus_api_key="test_key")
             mock_scopus_cls.assert_called_once_with(

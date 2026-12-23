@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "psir-enrich"
 version = "0.5.0"
-description = "Enrich OMEGA-PSIR publication XML records with WoS identifiers, PubMed IDs, Scopus IDs, and selected WoS Expanded metadata."
+description = "Enrich OMEGA-PSIR publication XML records with WoS identifiers, PubMed IDs, Scopus IDs, selected WoS Expanded metadata, and CC license information from Crossref/Unpaywall."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"

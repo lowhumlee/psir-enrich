@@ -560,6 +560,36 @@ class WosExpandedClient:
         return None
 
     @staticmethod
+    def extract_doctypes(rec: dict) -> list:
+        """Return the normalised WoS document types as a list of strings.
+
+        ``normalized_doctypes.doctype`` may be a list, a single string, or a
+        dict wrapper, depending on the record.  Values are de-duplicated
+        case-insensitively while preserving order.
+        """
+        out = []
+        try:
+            raw = (
+                rec["static_data"]["fullrecord_metadata"]
+                   ["normalized_doctypes"]["doctype"]
+            )
+        except (KeyError, TypeError):
+            return out
+
+        items = raw if isinstance(raw, list) else [raw]
+        for item in items:
+            if isinstance(item, dict):
+                item = item.get("#text") or item.get("value") or item.get("doctype")
+            if item is None:
+                continue
+            text = str(item).strip()
+            if text:
+                out.append(text)
+
+        seen = set()
+        return [t for t in out if not (t.lower() in seen or seen.add(t.lower()))]
+
+    @staticmethod
     def extract_identifiers(rec: dict) -> dict:
         """Return additional identifiers from cluster_related block.
 

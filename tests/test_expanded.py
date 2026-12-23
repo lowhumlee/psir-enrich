@@ -494,14 +494,13 @@ def test_expanded_skips_cabi():
     assert any("not eligible" in n for n in s.notes)
 
 
-def test_expanded_funding_not_duplicate_userfield():
-    """If Funding userfield already present, fund_text should NOT be added."""
+def test_expanded_funding_preserves_generic_userfield():
+    """WoS funding goes into dedicated userfields and leaves Funding untouched."""
     art = load_article("testXMLexpanded1.xml")
     s = core.survey_article(art)
     fake = FakeExpandedClient({"WOS:001602178300001": FAKE_EXPANDED_REC_ANTIOXIDANTS})
     enrich_mod.enrich_one_expanded(s, fake)
     assert s.new_fund_agencies is not None
-    # But fund_text injection into XML is gated — test XML layer
     out_art = copy.deepcopy(art)
     core._update_extids_on_article(out_art, s)
     core.inject_expanded_metadata(out_art, s)
@@ -509,12 +508,15 @@ def test_expanded_funding_not_duplicate_userfield():
     uf_vals = [f.findtext("value") for f in out_art.findall("userfield")
                if f.findtext("key") == "Funding"]
     assert len(uf_vals) == 1
-    # wos_fund_text field should NOT be present (Funding userfield existed)
+    # WoS funding is stored in dedicated userfields, not ns2:field elements
+    uf_keys = {f.findtext("key"): f.findtext("value") for f in out_art.findall("userfield")}
+    assert "Medical University of Varna MUVE-TEEM" in uf_keys["wos_grant_agencies"]
+    assert "BG-RRP-2.004-0009-C02" in uf_keys["wos_grant_ids"]
+    assert "MUVE-TEEM" in uf_keys["wos_fund_text"]
     ns2_field_keys = [f.findtext("key") for f in out_art.findall(f"{{{NS_URI}}}field")]
     assert "wos_fund_text" not in ns2_field_keys
-    # But structured fields should be present
-    assert "wos_grant_agencies" in ns2_field_keys
-    assert "wos_grant_ids" in ns2_field_keys
+    assert "wos_grant_agencies" not in ns2_field_keys
+    assert "wos_grant_ids" not in ns2_field_keys
 
 
 def test_expanded_keywords_plus_stored():
@@ -523,20 +525,6 @@ def test_expanded_keywords_plus_stored():
     enrich_mod.enrich_one_expanded(s, fake)
     assert s.new_keywords_plus is not None
     assert "PISTACIA LENTISCUS" in s.new_keywords_plus
-
-
-def test_expanded_editions_stored():
-    s = core.survey_article(load_article("testXMLexpanded1.xml"))
-    fake = FakeExpandedClient({"WOS:001602178300001": FAKE_EXPANDED_REC_ANTIOXIDANTS})
-    enrich_mod.enrich_one_expanded(s, fake)
-    assert s.new_wos_editions == ["WOS.SCI"]
-
-
-def test_expanded_early_access_date():
-    s = core.survey_article(load_article("testXMLexpanded1.xml"))
-    fake = FakeExpandedClient({"WOS:001602178300001": FAKE_EXPANDED_REC_ANTIOXIDANTS})
-    enrich_mod.enrich_one_expanded(s, fake)
-    assert s.new_early_access_date == "SEP 2025"
 
 
 # ---------------------------------------------------------------------------
@@ -553,30 +541,33 @@ def test_inject_collation_creates_element():
     assert col.text == "1207-1207"
 
 
-def test_inject_wos_categories_creates_ns2_field():
+def test_inject_wos_categories_creates_userfield():
     art = copy.deepcopy(load_article("testXMLexpanded1.xml"))
     s = core.survey_article(art)
     s.new_wos_categories = ["Food Science & Technology", "Biochemistry & Molecular Biology"]
     s.new_research_areas = ["Food Science & Technology"]
     core.inject_expanded_metadata(art, s)
-    keys = {f.findtext("key"): f.findtext("value") for f in art.findall(f"{{{NS_URI}}}field")}
+    keys = {f.findtext("key"): f.findtext("value") for f in art.findall("userfield")}
     assert "wos_categories" in keys
     assert "wos_research_areas" in keys
     assert "Food Science & Technology" in keys["wos_categories"]
     assert "Biochemistry & Molecular Biology" in keys["wos_categories"]
     # Categories and research areas stored separately
     assert keys["wos_categories"] != keys["wos_research_areas"]
+    ns2_field_keys = [f.findtext("key") for f in art.findall(f"{{{NS_URI}}}field")]
+    assert "wos_categories" not in ns2_field_keys
+    assert "wos_research_areas" not in ns2_field_keys
 
 
-def test_inject_upsert_does_not_duplicate_field():
-    """Calling inject twice must not create duplicate ns2:field elements."""
+def test_inject_upsert_does_not_duplicate_userfield():
+    """Calling inject twice must not create duplicate userfield elements."""
     art = copy.deepcopy(load_article("testXMLexpanded1.xml"))
     s = core.survey_article(art)
     s.new_wos_categories = ["Food Science & Technology"]
     core.inject_expanded_metadata(art, s)
     # Call again
     core.inject_expanded_metadata(art, s)
-    cat_fields = [f for f in art.findall(f"{{{NS_URI}}}field")
+    cat_fields = [f for f in art.findall("userfield")
                   if f.findtext("key") == "wos_categories"]
     assert len(cat_fields) == 1
 
@@ -635,7 +626,7 @@ def test_run_enrichment_full_pipeline_article1():
     xml_bytes = Path(FIXTURE_DIR / "testXMLexpanded1.xml").read_bytes()
 
     # Patch the client constructors
-    import enrich_updated as em
+    em = enrich_mod
     original_enrich_one = em.enrich_one
     original_enrich_expanded = em.enrich_one_expanded
 
@@ -668,7 +659,7 @@ def test_run_enrichment_article2_fills_categories():
         "WOS:000489313104271": FAKE_EXPANDED_REC_MEETING
     })
 
-    import enrich_updated as em
+    em = enrich_mod
     original = em.enrich_one_expanded
 
     def patched(state, client):

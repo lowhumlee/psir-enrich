@@ -13,6 +13,8 @@ from typing import Optional
 
 from psir_enrich import __version__
 from psir_enrich.enrich import run_enrichment
+from psir_enrich.license_cache import default_cache_path
+from psir_enrich.license_client import DEFAULT_CONTACT_EMAIL
 from psir_enrich.wos_client import WosStarterClient
 
 DEFAULT_INTERVALS = {"free": 2.0, "subscriber": 0.25, "advanced": 0.1}
@@ -22,7 +24,9 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="psir-enrich",
         description=(
             "Enrich an OMEGA-PSIR XML export with WoS Identifiers, "
-            "PubMed IDs, and Scopus IDs via Clarivate and Elsevier APIs. "
+            "PubMed IDs, Scopus IDs, CC license information, and "
+            "publication types via Clarivate, Elsevier, Crossref, "
+            "Unpaywall and NCBI PubMed APIs. "
             "Produces a full-fidelity output XML ready for re-import into PSIR, "
             "plus an audit CSV."
         ),
@@ -34,6 +38,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "  Real run with keys from env:\n"
             "    export WOS_API_KEY=abc123\n"
             "    export SCOPUS_API_KEY=def456\n"
+            "    export OPENALEX_EMAIL=you@mu-varna.bg\n"
             "    psir-enrich -i in.xml -o enriched.xml --plan subscriber\n\n"
             "Or run the web GUI:\n"
             "    streamlit run app.py\n"
@@ -63,6 +68,28 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--scopus-api-key", default=None,
                    help="Scopus API key (default: env SCOPUS_API_KEY)")
                    
+    # License tier (free Crossref/Unpaywall APIs — needs a real contact email)
+    p.add_argument("--license-email", default=None,
+                   help="Contact email for Crossref/Unpaywall license tier, "
+                        "PubMed publication-type lookups (authoritative "
+                        "unless WoS settles the type), and supplemental "
+                        "OpenAlex work-type lookups "
+                        "(default: env OPENALEX_EMAIL, then NCBI_EMAIL)")
+    p.add_argument("--license-rate-limit", type=float, default=0.1,
+                   help="Min seconds between Crossref/Unpaywall calls (default 0.1)")
+    p.add_argument("--license-cache", type=Path, default=None,
+                   help="SQLite cache for article and journal licence lookups "
+                        "(default: env PSIR_LICENSE_CACHE, then "
+                        "~/.psir-enrich/license_cache.sqlite3)")
+    p.add_argument("--no-license-cache", action="store_true",
+                   help="Disable the SQLite licence cache")
+    p.add_argument("--license-policy-network", action="store_true",
+                   help="Allow keyless journal-policy lookups on Jisc Open "
+                        "Policy Finder public pages (by SHERPA ID only)")
+    p.add_argument("--jisc-api-key", default=None,
+                   help="Jisc Open Policy Finder API key (default: env "
+                        "JISC_API_KEY); enables API lookup by SHERPA ID or ISSN")
+
     p.add_argument("--plan", choices=tuple(DEFAULT_INTERVALS),
                    default="subscriber",
                    help="Plan tier — sets default rate limit for Starter")
@@ -91,14 +118,29 @@ def main(argv: Optional[list] = None) -> int:
     api_key = None
     expanded_api_key = None
     scopus_api_key = None
-    
+    license_email = None
+    jisc_api_key = None
+    license_policy_network = False
+    license_cache_path = None
+
     if not args.no_api:
         api_key = args.api_key or os.environ.get("WOS_API_KEY")
         expanded_api_key = args.expanded_api_key or os.environ.get("WOS_EXPANDED_API_KEY")
         scopus_api_key = args.scopus_api_key or os.environ.get("SCOPUS_API_KEY")
-        
+        jisc_api_key = args.jisc_api_key or os.environ.get("JISC_API_KEY")
+        license_policy_network = bool(args.license_policy_network)
+        license_email = (
+            args.license_email
+            or os.environ.get("OPENALEX_EMAIL")
+            or os.environ.get("NCBI_EMAIL")
+            or DEFAULT_CONTACT_EMAIL
+        )
+        if not args.no_license_cache:
+            license_cache_path = args.license_cache or default_cache_path()
+
         if not any([api_key, expanded_api_key, scopus_api_key]):
-            print("WARNING: no API keys supplied. Running in csl-only mode.")
+            print("WARNING: no WoS/Scopus API keys supplied. "
+                  "Running in csl+license mode (license tier still active).")
 
     rate = args.rate_limit if args.rate_limit is not None \
         else DEFAULT_INTERVALS[args.plan]
@@ -110,6 +152,12 @@ def main(argv: Optional[list] = None) -> int:
         api_base=args.api_base,
         expanded_api_key=expanded_api_key,
         scopus_api_key=scopus_api_key,
+        license_email=license_email,
+        pubmed_email=license_email,
+        license_rate_limit=args.license_rate_limit,
+        license_cache_path=license_cache_path,
+        jisc_api_key=jisc_api_key,
+        license_policy_network=license_policy_network,
         skip_meeting_abstracts=not args.include_meeting_abstracts_pmid,
         rate_limit=rate,
         input_label=args.input.name,
@@ -123,6 +171,15 @@ def main(argv: Optional[list] = None) -> int:
         print(f"Expanded API calls: {result.n_expanded_calls}, errors: {result.n_expanded_errors}")
     if scopus_api_key:
         print(f"Scopus API calls: {result.n_scopus_calls}, errors: {result.n_scopus_errors}")
+    if license_email:
+        print(f"License API calls: {result.n_license_calls}, errors: {result.n_license_errors}")
+    if license_policy_network or jisc_api_key:
+        print(f"Open Policy Finder calls: {result.n_policy_calls}, "
+              f"errors: {result.n_policy_errors}")
+    if license_email and result.n_pubmed_calls:
+        print(f"PubMed API calls: {result.n_pubmed_calls}, errors: {result.n_pubmed_errors}")
+    if license_email and result.n_openalex_calls:
+        print(f"OpenAlex API calls: {result.n_openalex_calls}, errors: {result.n_openalex_errors}")
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(result.output_xml_bytes)

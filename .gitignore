@@ -43,6 +43,7 @@ local_runs/
 .env.*
 secrets.json
 *.key
+keys_shell.txt
 .streamlit/secrets.toml
 
 # Don't commit downloaded sample data

@@ -26,6 +26,31 @@ import requests
 from psir_enrich.core import norm_doi, norm_pmid, norm_wos_ut
 
 
+def _flatten_doc_types(value) -> list:
+    """Normalise Starter document-type payloads to a list of strings."""
+    items = value if isinstance(value, (list, tuple)) else [value]
+    out = []
+    for item in items:
+        if item is None:
+            continue
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                out.append(text)
+        elif isinstance(item, dict):
+            text = (
+                item.get("displayName")
+                or item.get("name")
+                or item.get("type")
+                or item.get("value")
+            )
+            if isinstance(text, str) and text.strip():
+                out.append(text.strip())
+    # De-duplicate while preserving order (API may repeat a type).
+    seen = set()
+    return [t for t in out if not (t.lower() in seen or seen.add(t.lower()))]
+
+
 class WosStarterClient:
     """Tiny client for the Web of Science Starter API.
 
@@ -56,7 +81,7 @@ class WosStarterClient:
         self.session.headers.update({
             "X-ApiKey": api_key,
             "Accept": "application/json",
-            "User-Agent": "psir-enrich/0.4.0",
+            "User-Agent": "psir-enrich/0.5.0",
         })
 
         self.pubmed_email = (
@@ -148,10 +173,10 @@ class WosStarterClient:
                 out["pmid"] = norm_pmid(ids["pmid"])
 
         types = doc.get("types") or doc.get("type") or doc.get("documentType")
-        if isinstance(types, list) and types:
-            out["doc_type"] = str(types[0])
-        elif isinstance(types, str):
-            out["doc_type"] = types
+        doc_types = _flatten_doc_types(types)
+        if doc_types:
+            out["doc_types"] = doc_types
+            out["doc_type"] = doc_types[0]
 
         return out
 
@@ -235,7 +260,7 @@ class WosStarterClient:
           3. NCBI PubMed DOI fallback
 
         Returns dict with keys:
-          uid, doi, pmid, doc_type, source_db — or _error.
+          uid, doi, pmid, doc_type, doc_types, source_db — or _error.
         """
         clean_doi = norm_doi(doi)
         if not clean_doi:

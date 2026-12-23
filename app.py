@@ -11,6 +11,7 @@ import streamlit as st
 
 from psir_enrich import __version__
 from psir_enrich.enrich import run_enrichment
+from psir_enrich.license_cache import default_cache_path
 from psir_enrich.wos_client import WosStarterClient
 
 # --------------------------------------------------------------------------
@@ -114,6 +115,70 @@ with st.sidebar:
     elif scopus_env_key:
         st.caption("✓ Scopus key loaded from `SCOPUS_API_KEY` env var")
 
+    # ── License tier contact email ───────────────────────────────────────
+    license_secrets_email = ""
+    try:
+        license_secrets_email = st.secrets.get("OPENALEX_EMAIL", "")
+    except Exception:
+        pass
+    license_env_email = os.environ.get("OPENALEX_EMAIL", "")
+    license_default_email = (
+        license_secrets_email
+        or license_env_email
+        or os.environ.get("NCBI_EMAIL", "")
+        or "sglinkov@gmail.com"
+    )
+
+    license_email = st.text_input(
+        "Contact email for Crossref/Unpaywall + NCBI/OpenAlex (optional)",
+        value=license_default_email,
+        help=(
+            "Your real email address (not example.*). Crossref's polite pool "
+            "and the Unpaywall API identify callers by email; the same address "
+            "is used for NCBI PubMed and OpenAlex lookups. Enables the license "
+            "tier, which looks up the CC license (cc-by, cc-by-nc, cc-by-sa, …) "
+            "for each DOI from the free Crossref and Unpaywall APIs and writes "
+            "the matching OMEGA licence term, plus the free PubMed and OpenAlex "
+            "publication-type lookups. Clear the field to skip the license "
+            "tier and both free publication-type lookups."
+        ),
+    )
+    if license_secrets_email:
+        st.caption("✓ Contact email loaded from `st.secrets`")
+    elif license_env_email:
+        st.caption("✓ Contact email loaded from `OPENALEX_EMAIL` env var")
+
+    # ── Journal policy lookup (Jisc Open Policy Finder) ───────────────────
+    jisc_secrets_key = ""
+    try:
+        jisc_secrets_key = st.secrets.get("JISC_API_KEY", "")
+    except Exception:
+        pass
+    jisc_env_key = os.environ.get("JISC_API_KEY", "")
+    jisc_api_key = st.text_input(
+        "Jisc Open Policy Finder API key (optional)",
+        value=jisc_secrets_key or jisc_env_key,
+        type="password",
+        help=(
+            "Optional key for the Open Policy Finder API. It enables journal "
+            "policy lookup by SHERPA ID, ISSN or e-ISSN. Without a key, the "
+            "tool can still parse public policy pages by SHERPA ID."
+        ),
+    )
+    license_policy_network = st.checkbox(
+        "Look up journal policies on Jisc public pages",
+        value=False,
+        help=(
+            "Fetch the public Open Policy Finder page for each journal with a "
+            "numeric SHERPA ID. Pages are parsed and cached; requests are "
+            "rate-limited. An API key is needed for ISSN-only lookups."
+        ),
+    )
+    if jisc_secrets_key:
+        st.caption("✓ Jisc API key loaded from `st.secrets`")
+    elif jisc_env_key:
+        st.caption("✓ Jisc API key loaded from `JISC_API_KEY` env var")
+
     # ── Plan / rate limit ─────────────────────────────────────────────────
     plan = st.selectbox(
         "Plan tier (Starter API)",
@@ -164,6 +229,26 @@ with st.sidebar:
             format="%.2f",
             help="Scopus API allows ~3 requests/second. Default 0.35 s is safe.",
         )
+        license_rate_limit = st.number_input(
+            "License API rate limit (seconds between calls)",
+            value=0.1,
+            min_value=0.0,
+            max_value=10.0,
+            step=0.05,
+            format="%.2f",
+            help="Crossref (polite pool, with mailto) and Unpaywall are free. "
+                 "Default 0.1 s between requests is safe.",
+        )
+        use_license_cache = st.checkbox(
+            "Cache licence and journal-policy lookups",
+            value=True,
+            help="Store successful lookups in a local SQLite database for 30 days.",
+        )
+        license_cache_path = st.text_input(
+            "Licence cache file",
+            value=str(default_cache_path()),
+            disabled=not use_license_cache,
+        )
 
     st.markdown("---")
 
@@ -183,10 +268,10 @@ with st.sidebar:
 st.title("📚 OMEGA-PSIR enrichment")
 st.markdown(
     "Upload a PSIR XML export, enrich each record with identifiers and metadata "
-    "from Clarivate and Scopus APIs, then download a patch XML ready to re-import into PSIR."
+    "from Clarivate, Scopus, Crossref, Unpaywall and PubMed APIs, then download a patch XML ready to re-import into PSIR."
 )
 
-with st.expander("ℹ️ What this tool does — three tiers"):
+with st.expander("ℹ️ What this tool does — five tiers"):
     st.markdown(
         """
         **Tier 1 — Identifier enrichment (Starter API key)**
@@ -220,6 +305,39 @@ with st.expander("ℹ️ What this tool does — three tiers"):
          - Writes **structured funding** in separate fields alongside the existing free-text Funding field.
          
         ---
+        **Tier 4 — License enrichment (Crossref, Unpaywall and Jisc Open Policy Finder)**
+
+        Resolves one effective licence for each article while keeping the
+        article-level Crossref/Unpaywall finding and the journal-level policy
+        separate in the audit. An explicit article licence wins; otherwise the
+        local allowlist (including **Varna Medical Forum**, **Scripta
+        Scientifica Medica** and **Journal of IMAB**) or the Jisc Open Policy
+        Finder policy is used by SHERPA ID, then ISSN. Conflicts retain both
+        values and are marked for review. Existing licences are overwritten by
+        the precedence result, and records enriched by earlier runs are
+        backfilled.
+
+        ---
+        **Tier 5 - Publication type (WoS pre-check -> PubMed -> WoS/Scopus -> OpenAlex -> existing -> title/abstract/keywords)**
+
+        Determines the OMEGA publication type for every article. A WoS
+        `Meeting Abstract` overrides every other source, and an existing
+        `Abstract` confirmed by WoS `Abstract` is kept without further checks.
+        Otherwise **PubMed** classification is authoritative when available
+        (specific types such as `Review` or `Case Reports` take precedence
+        over `Journal Article`); then WoS and Scopus document types are
+        consolidated. If those sources are still ambiguous, a **specific**
+        OpenAlex work type is used. A publication type already present in
+        PSIR is preserved before text heuristics, and an unsupported existing
+        type is left untouched. Only when the type is still absent are the
+        abstract, title, and keywords checked for cues. Generic OpenAlex
+        `article` and unsupported types are ignored. When no source is
+        convincing, the publication type is left **blank** instead of
+        defaulting to `Original article`. Works even for already-enriched
+        records without spending paid WoS/Scopus quota: PubMed and OpenAlex
+        are free, and WoS/Scopus document types are reused only when those
+        APIs were already queried for the record.
+
         **Output**: a patch XML containing only the changed records, plus an
         audit CSV showing every decision made for every article.
         """
@@ -275,11 +393,19 @@ if st.session_state.result is None:
                 api_key=api_key.strip() or None,
                 expanded_api_key=expanded_api_key.strip() or None,
                 scopus_api_key=scopus_api_key.strip() or None,
+                license_email=license_email.strip() or None,
+                pubmed_email=license_email.strip() or None,
                 api_base=api_base.strip() or None,
                 skip_meeting_abstracts=skip_meetings,
                 rate_limit=rate_limit,
                 expanded_rate_limit=expanded_rate_limit,
                 scopus_rate_limit=scopus_rate_limit,
+                license_rate_limit=license_rate_limit,
+                license_cache_path=(
+                    license_cache_path.strip() or None if use_license_cache else None
+                ),
+                jisc_api_key=jisc_api_key.strip() or None,
+                license_policy_network=license_policy_network,
                 input_label=fname,
                 progress_cb=_progress,
             )
@@ -312,22 +438,29 @@ else:
     c1, c2, c3 = st.columns(3)
     c1.metric("Articles in input", result.n_articles)
     c2.metric("Records enriched", result.n_enriched)
+    total_errors = (
+        result.n_api_errors + result.n_expanded_errors
+        + result.n_scopus_errors + result.n_license_errors
+        + result.n_pubmed_errors + result.n_openalex_errors
+    )
     c3.metric(
         "API errors",
-        result.n_api_errors + result.n_expanded_errors + result.n_scopus_errors,
-        delta=None if (result.n_api_errors + result.n_expanded_errors + result.n_scopus_errors) == 0
-              else "check audit",
+        total_errors,
+        delta=None if total_errors == 0 else "check audit",
         delta_color="inverse",
     )
 
-    c4, c5, c6 = st.columns(3)
+    c4, c5, c6, c7, c8, c9 = st.columns(6)
     c4.metric("Starter API calls", result.n_api_calls)
     c5.metric("Expanded API calls", result.n_expanded_calls)
     c6.metric("Scopus API calls", result.n_scopus_calls)
+    c7.metric("License API calls", result.n_license_calls)
+    c8.metric("PubMed API calls", result.n_pubmed_calls)
+    c9.metric("OpenAlex API calls", result.n_openalex_calls)
 
-    if result.n_api_errors + result.n_expanded_errors + result.n_scopus_errors > 0:
+    if total_errors > 0:
         st.warning(
-            f"There were {result.n_api_errors + result.n_expanded_errors + result.n_scopus_errors} API error(s). "
+            f"There were {total_errors} API error(s). "
             "See the `notes` column in the audit table below."
         )
 
@@ -382,7 +515,7 @@ else:
         )
         st.caption(
             "All input records with match type, new IDs, metadata gaps filled, "
-            "WoS categories, and any error notes."
+            "WoS categories, publication-type decisions, and any error notes."
         )
 
     st.markdown("### 📋 Audit table")
@@ -424,6 +557,25 @@ else:
             ),
             "existing_scopus": st.column_config.TextColumn("Existing Scopus", width="small"),
             "new_scopus": st.column_config.TextColumn("New Scopus", width="small"),
+            "existing_license": st.column_config.TextColumn("Existing license", width="small"),
+            "new_license": st.column_config.TextColumn("New license", width="small"),
+            "license_url": st.column_config.TextColumn("License URL", width="medium"),
+            "license_source": st.column_config.TextColumn("License source", width="small"),
+            "existing_publication_type": st.column_config.TextColumn(
+                "Existing publication type", width="small",
+            ),
+            "new_publication_type": st.column_config.TextColumn(
+                "New publication type", width="small",
+            ),
+            "publication_type_source": st.column_config.TextColumn(
+                "Publication type source", width="small",
+            ),
+            "existing_openalex": st.column_config.TextColumn(
+                "Existing OpenAlex work", width="small",
+            ),
+            "openalex_types": st.column_config.TextColumn(
+                "OpenAlex types", width="small",
+            ),
             "title": st.column_config.TextColumn("Title", width="medium"),
             "wos_categories": st.column_config.TextColumn(
                 "WoS categories", width="medium",
@@ -441,5 +593,7 @@ st.caption(
     "Built for OMEGA-PSIR 4.6.4 · "
     "Clarivate WoS Starter API · "
     "Clarivate WoS Expanded API · "
-    "Elsevier Scopus API"
+    "Elsevier Scopus API · "
+    "Crossref · Unpaywall · "
+    "NCBI PubMed · OpenAlex"
 )

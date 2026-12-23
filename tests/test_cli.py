@@ -67,6 +67,24 @@ class TestBuildParser:
         ])
         assert args.include_meeting_abstracts_pmid is True
 
+    def test_license_cache_flags(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "-i", "in.xml", "-o", "out.xml",
+            "--license-cache", "cache.sqlite3", "--no-license-cache",
+        ])
+        assert args.license_cache == Path("cache.sqlite3")
+        assert args.no_license_cache is True
+
+    def test_jisc_flags(self):
+        parser = _build_parser()
+        args = parser.parse_args([
+            "-i", "in.xml", "-o", "out.xml",
+            "--license-policy-network", "--jisc-api-key", "jisc123",
+        ])
+        assert args.license_policy_network is True
+        assert args.jisc_api_key == "jisc123"
+
 
 class TestMainFunction:
     def test_missing_input_file(self, tmp_path):
@@ -109,9 +127,20 @@ class TestMainFunction:
         assert call_kwargs["api_key"] is None
         assert call_kwargs["expanded_api_key"] is None
         assert call_kwargs["scopus_api_key"] is None
+        assert call_kwargs["pubmed_email"] is None
+        assert call_kwargs["jisc_api_key"] is None
+        assert call_kwargs["license_policy_network"] is False
+        assert call_kwargs["license_cache_path"] is None
 
     @patch("psir_enrich.cli.run_enrichment")
-    @patch.dict("os.environ", {"WOS_API_KEY": "env_key", "SCOPUS_API_KEY": "env_scopus"})
+    @patch.dict(
+        "os.environ",
+        {
+            "WOS_API_KEY": "env_key",
+            "SCOPUS_API_KEY": "env_scopus",
+            "JISC_API_KEY": "env_jisc",
+        },
+    )
     def test_env_var_keys(self, mock_run, tmp_path):
         """Keys should be read from environment variables."""
         input_file = tmp_path / "test.xml"
@@ -140,3 +169,39 @@ class TestMainFunction:
         call_kwargs = mock_run.call_args[1]
         assert call_kwargs["api_key"] == "env_key"
         assert call_kwargs["scopus_api_key"] == "env_scopus"
+        assert call_kwargs["license_email"] is not None
+        assert call_kwargs["pubmed_email"] == call_kwargs["license_email"]
+        assert call_kwargs["jisc_api_key"] == "env_jisc"
+        assert call_kwargs["license_policy_network"] is False
+
+    @patch("psir_enrich.cli.run_enrichment")
+    def test_license_policy_options_forwarded(self, mock_run, tmp_path):
+        input_file = tmp_path / "test.xml"
+        input_file.write_text("<collection></collection>")
+        mock_result = MagicMock()
+        mock_result.n_articles = 0
+        mock_result.n_enriched = 0
+        mock_result.output_xml_bytes = b"<collection/>"
+        mock_result.audit_df = MagicMock()
+        mock_run.return_value = mock_result
+        cache_path = tmp_path / "licences.sqlite3"
+
+        assert main([
+            "-i", str(input_file),
+            "-o", str(tmp_path / "out.xml"),
+            "--no-license-cache",
+            "--license-policy-network",
+            "--jisc-api-key", "cli_jisc",
+        ]) == 0
+
+        call_kwargs = mock_run.call_args[1]
+        assert call_kwargs["license_cache_path"] is None
+        assert call_kwargs["license_policy_network"] is True
+        assert call_kwargs["jisc_api_key"] == "cli_jisc"
+
+        assert main([
+            "-i", str(input_file),
+            "-o", str(tmp_path / "out.xml"),
+            "--license-cache", str(cache_path),
+        ]) == 0
+        assert mock_run.call_args[1]["license_cache_path"] == cache_path

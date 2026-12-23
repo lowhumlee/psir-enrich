@@ -29,7 +29,8 @@ Clarivate Starter, Clarivate Expanded, and Elsevier Scopus.
 WOS_API_KEY = "your-starter-key"
 WOS_EXPANDED_API_KEY = "your-expanded-key"
 SCOPUS_API_KEY = "your-scopus-key"
-NCBI_EMAIL = "you@example.org"
+NCBI_EMAIL = "you@mu-varna.bg"
+OPENALEX_EMAIL = "you@mu-varna.bg"
 ```
 
 5. Click **Deploy**.
@@ -110,7 +111,8 @@ Either paste them into the sidebar, or set them for the current session:
 $env:WOS_API_KEY = "your-starter-key"
 $env:WOS_EXPANDED_API_KEY = "your-expanded-key"
 $env:SCOPUS_API_KEY = "your-scopus-key"
-$env:NCBI_EMAIL = "you@example.org"
+$env:NCBI_EMAIL = "you@mu-varna.bg"
+$env:OPENALEX_EMAIL = "you@mu-varna.bg"
 streamlit run app.py
 ```
 
