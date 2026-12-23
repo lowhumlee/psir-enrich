@@ -26,7 +26,7 @@ from .license_client import CC_SLUGS, OPEN_OTHER_SLUG, is_valid_contact_email
 
 PUBLIC_URL = "https://openpolicyfinder.jisc.ac.uk/publication/{sherpa_id}"
 API_URL = "https://api.openpolicyfinder.jisc.ac.uk/retrieve_by_id"
-USER_AGENT = "psir-enrich/1.0 (licence reconciliation; contact: {email})"
+USER_AGENT = "psir-enrich/0.5.0 (licence reconciliation; contact: {email})"
 CLOSED_SLUG = "closed"
 ARTICLE_LEVEL_SOURCES = frozenset({"crossref", "unpaywall", "crossref+unpaywall"})
 

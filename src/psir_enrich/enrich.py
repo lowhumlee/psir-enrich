@@ -1,8 +1,9 @@
-"""Reusable enrichment pipeline — Starter + Scopus + Expanded tiers.
+"""Reusable enrichment pipeline — Starter, Scopus, Expanded, licence and type tiers.
 
 Both the CLI and the Streamlit app call run_enrichment().  The output XML
-is a <collection> containing only the enriched records, ready for direct
-re-import into PSIR's XML import dialog.
+is a <collection> containing only articles with at least one new enrichment
+value.  It is intended for selective import into PSIR using the supplied XSL
+stylesheet; omitted records remain in the audit CSV.
 
 Enrichment ladder
     Tier 0   csl-WoS promotion        free, no API call
@@ -19,26 +20,25 @@ Enrichment ladder
                                       Conflicts retain both facts and are
                                       audited; existing licences are overwritten
                                       and earlier runs backfilled.
-    Tier P   Publication type          resolves OMEGA's ``publication_type``
-                                      term from PubMed (authoritative), then
-                                      consolidated WoS/Scopus document types,
-                                      then specific OpenAlex work types, then
-                                      title/abstract/keyword cues.  PubMed and OpenAlex
-                                      lookups are free and paced; OpenAlex is
-                                      skipped when PubMed/WoS/Scopus already
-                                      supplied a recognized type.  Already-
-                                      fetched WoS/Scopus metadata is reused and
-                                      no paid type-only lookup is added.  Runs
-                                      for all records, including earlier runs'
-                                      output, so publication types can be
-                                      backfilled.
+    Tier P   Publication type         applies the WoS Meeting Abstract override,
+                                      preserves an abstract confirmed by WoS,
+                                      then uses PubMed, consolidated WoS/Scopus,
+                                      specific OpenAlex types, an existing valid
+                                      OMEGA type, and finally text cues.  WoS/
+                                      Scopus metadata already fetched above is
+                                      reused; no paid type-only lookup is added.
+                                      Free PubMed/OpenAlex lookups are optional
+                                      and require a contact email.  Runs for all
+                                      records with type sources configured,
+                                      including earlier runs' output.
 
 Idempotency
-    Records that already carry the ``wos_*`` free fields written by a prior
-    run are flagged ``already_enriched`` by survey_article() and paid tier
-    lookups are skipped.  The free licence and publication-type tiers still
-    run so their OMEGA blocks can be backfilled; a record only enters the
-    patch XML when one of those blocks actually has to be written.
+    Records that already carry nonempty ``wos_*`` free fields written by a
+    prior run are flagged ``already_enriched`` by survey_article() and paid
+    identifier and metadata tiers are skipped.  The local/free licence and
+    publication-type tiers still run so their OMEGA blocks can be backfilled;
+    an already-enriched record enters the output XML only when a new value is
+    actually applied to it.
 
 Scopus title-search safety
     Title-only fallback lookups require at least one author surname and
@@ -59,6 +59,7 @@ from dataclasses import dataclass
 from functools import wraps
 from io import BytesIO
 import json
+import sqlite3
 from typing import Callable, Optional
 
 import pandas as pd
@@ -460,11 +461,15 @@ def enrich_one_expanded(
       • vol               — from pub_info.vol  (journalissue level)
       • issue             — from pub_info.issue (journalissue level)
 
-    Fields enriched unconditionally (always updated from WoS):
+    Fields replaced when WoS supplies a nonempty value:
       • wos_categories    — ascatype=traditional subjects
       • wos_research_areas— ascatype=extended subjects
       • wos_keywords_plus — KeyWords Plus
       • wos_grant_agencies, wos_grant_ids, wos_fund_text (funding)
+
+    Empty WoS values do not clear existing fields.  The generic PSIR
+    ``Funding`` userfield is left untouched.  WoS editions and early-access
+    dates are extracted by the client but are not written by this pipeline.
     """
     if expanded_client is None:
         return
@@ -527,7 +532,7 @@ def enrich_one_expanded(
         state.new_issue = pi["issue"]
         state.actions.append("expanded_issue")
 
-    # ---- WoS categories / research areas (always update) ----------------
+    # ---- WoS categories / research areas (replace when nonempty) --------
     cat = expanded_client.extract_category_info(rec)
     if cat["wos_categories"]:
         state.new_wos_categories = cat["wos_categories"]
@@ -538,7 +543,7 @@ def enrich_one_expanded(
     if not cat["research_areas"] and cat["subheadings"]:
         state.new_research_areas = cat["subheadings"]
 
-    # ---- KeyWords Plus (always update) ----------------------------------
+    # ---- KeyWords Plus (replace when nonempty) --------------------------
     kp = expanded_client.extract_keywords_plus(rec)
     if kp:
         state.new_keywords_plus = kp
@@ -690,17 +695,35 @@ class EnrichmentResult:
     n_openalex_errors: int = 0 # OpenAlex errors
     n_policy_calls: int = 0   # Open Policy Finder HTTP calls
     n_policy_errors: int = 0  # Open Policy Finder errors
+    cache_warning: Optional[str] = None  # set when a requested cache cannot open
 
 
 # ---------------------------------------------------------------------------
 # Master pipeline
 # ---------------------------------------------------------------------------
 def _close_owned_cache(func):
-    """Give the pipeline a context-managed cache when only a path is supplied."""
+    """Give the pipeline a context-managed cache when only a path is supplied.
+
+    Caching is an optimisation, not a prerequisite for enrichment.  If the
+    selected cache cannot be created or opened (for example because the
+    process may not write to the user profile), continue without a cache and
+    return a warning to the caller.
+    """
     @wraps(func)
     def wrapper(xml_input, **kwargs):
         if kwargs.get("license_cache") is None and kwargs.get("license_cache_path"):
-            with LicenseCache(kwargs["license_cache_path"]) as cache:
+            path = kwargs["license_cache_path"]
+            try:
+                cache = LicenseCache(path)
+            except (OSError, sqlite3.Error) as exc:
+                result = func(xml_input, **kwargs)
+                result.cache_warning = (
+                    f"Licence cache disabled: could not open {path!r} "
+                    f"({type(exc).__name__}: {exc}). "
+                    "Enrichment continued without caching."
+                )
+                return result
+            with cache:
                 kwargs["license_cache"] = cache
                 return func(xml_input, **kwargs)
         return func(xml_input, **kwargs)
@@ -742,18 +765,21 @@ def run_enrichment(
     xml_input :
         Path, bytes blob, or Streamlit UploadedFile with the PSIR XML.
     api_key :
-        Clarivate WoS Starter API key. If None, only csl-WoS tier runs.
+        Clarivate WoS Starter API key. If None, the Starter tier is skipped;
+        free CSL promotion and configured licence/publication-type work still
+        run.
     expanded_api_key :
         Clarivate WoS Expanded API key. If None, Expanded tier is skipped.
     scopus_api_key :
         Elsevier Scopus API key. If None, Scopus tier is skipped.
     license_email :
-        Real contact email for the free Crossref/Unpaywall license tier
-        (Crossref polite pool + Unpaywall ``email`` parameter), also used
-        as the NCBI PubMed contact email unless ``pubmed_email`` is given.
-        If None, the license tier is skipped silently.  Placeholder
-        addresses (``example.*``) are rejected by Unpaywall and disable
-        the tier with a per-record note.
+        Real contact email for the free Crossref/Unpaywall article-licence
+        lookups (Crossref polite pool + Unpaywall ``email`` parameter), also
+        used as the NCBI PubMed contact email unless ``pubmed_email`` is given.
+        If None, article-level Crossref/Unpaywall lookup is skipped, but the
+        local allowlist and any configured Jisc policy lookup still run.
+        Placeholder addresses are rejected: article lookups are disabled with
+        a per-record note while the local/Jisc policy path remains available.
     pubmed_email :
         Contact email for NCBI PubMed E-utilities.  When supplied, PubMed
         publication types are fetched and used as the authoritative source
@@ -909,9 +935,9 @@ def run_enrichment(
     total = len(states)
     for i, s in enumerate(states):
         if s.already_enriched:
-            # Record already carries the wos_* free fields from a prior run —
-            # skip all (paid) tiers so no API quota is spent; the free license
-            # and publication-type tiers below can still backfill it.
+            # Record already carries nonempty wos_* free fields from a prior
+            # run — skip paid identifier/metadata tiers so no quota is spent;
+            # the licence and publication-type tiers below can still backfill.
             s.notes.append("already enriched - paid tiers skipped")
         else:
             # Tier 0 / S1 / S2 — Starter

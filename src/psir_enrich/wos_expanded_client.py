@@ -73,7 +73,7 @@ class WosExpandedClient:
         self.session.headers.update({
             "X-ApiKey": api_key,
             "Accept": "application/json",
-            "User-Agent": "psir-enrich-expanded/1.0",
+            "User-Agent": "psir-enrich/0.5.0",
         })
         self.daily_count = 0
         self.errors = 0

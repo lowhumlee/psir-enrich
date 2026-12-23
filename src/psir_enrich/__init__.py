@@ -1,4 +1,4 @@
-"""psir_enrich — Enrich OMEGA-PSIR records with WoS UT and PubMed ID."""
+"""psir_enrich — Enrich OMEGA-PSIR records with identifiers, metadata, licences and publication types."""
 
 __version__ = "0.5.0"
 

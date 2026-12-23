@@ -273,6 +273,26 @@ def test_path_cache_is_closed_after_exception(tmp_path):
     assert _RecordingCache.opened[0].closed is True
 
 
+def test_unwritable_path_cache_is_skipped_with_warning(tmp_path):
+    _FakeLicenseClient.seen_cache.clear()
+    with (
+        patch(
+            "psir_enrich.enrich.LicenseCache",
+            side_effect=PermissionError(5, "Access is denied"),
+        ),
+        patch("psir_enrich.enrich.LicenseClient", _FakeLicenseClient),
+    ):
+        result = run_enrichment(
+            MINIMAL_XML,
+            license_email="researcher@mu-varna.bg",
+            license_cache_path=tmp_path / "unavailable" / "cache.sqlite3",
+        )
+    assert _FakeLicenseClient.seen_cache == [None]
+    assert result.n_articles == 1
+    assert "Licence cache disabled" in result.cache_warning
+    assert "Access is denied" in result.cache_warning
+
+
 def test_injected_cache_is_left_open():
     cache = _RecordingCache("injected")
     _FakeLicenseClient.seen_cache.clear()

@@ -21,8 +21,8 @@ The format broadly follows Keep a Changelog, and the project uses semantic versi
   - `Editorial note` has no supplied OMEGA term and is skipped.
 - **License tier (Tier L)** — combines article-level Crossref + Unpaywall lookup by DOI with journal-level open-access policy, keeping `article_level` and `journal_policy` separate in the audit and retaining both values on conflict.
   - Precedence: unambiguous article-level licence (`crossref`/`unpaywall`), then the local ISSN/e-ISSN allowlist, then Jisc Open Policy Finder by SHERPA ID or ISSN/e-ISSN, otherwise `needs_review`. The allowlist seeds **Varna Medical Forum** (`1314-8338`, `2367-5519`) and **Scripta Scientifica Medica** (`0582-3250`, `1314-6408`) as `CC BY`, and **Journal of IMAB** (`1312-773X`) as `CC BY-SA`; unverified *Varna Medical Journal* is not mapped.
-  - Jisc lookups require an API key (`--jisc-api-key` / `JISC_API_KEY`); the optional keyless fallback reads public pages by SHERPA ID (`--license-policy-network`). Content is cached in SQLite by DOI, SHERPA ID and normalized ISSN with a 30-day default TTL.
-  - A specific article-level licence wins; if it differs from the journal policy, `policy_conflict` is set and both facts are preserved. Crossref/Unpaywall disagreements leave no article-level winner and can fall back to journal policy. A disagreement is recorded, never guessed.
+  - Jisc API lookups require a key (`--jisc-api-key` / `JISC_API_KEY`); the optional keyless fallback reads public pages by SHERPA ID (`--license-policy-network`). Lookup results are cached in SQLite by DOI, SHERPA ID, and normalized ISSN with a 30-day default TTL.
+  - A specific article-level licence wins; if it differs from the journal policy, `license_policy_conflict` is set and both facts are preserved. Crossref/Unpaywall disagreements leave no article-level winner and can fall back to journal policy. A disagreement is recorded, never guessed.
   - Writes the matching OMEGA `licence_type` term (`CC_BY`, `CC_BY_SA`, `CC_BY_ND`, `CC_BY_NC`, `CC_BY_NC_ND`, `CC_BY_NC_SA`, `otherOpenLicence`) into `<ns2:licence>`. Existing matching terms are skipped and differing terms overwritten; `closed`, `CC0`, generic-open article findings and terms without an OMEGA mapping are audited without being written as resolved licences. Records enriched by earlier runs are included.
 - NCBI PubMed DOI fallback after Clarivate Starter DOI lookup fails. PubMed-only DOI records can now receive:
   - `PubMedID = <PMID>`
@@ -43,6 +43,7 @@ The format broadly follows Keep a Changelog, and the project uses semantic versi
 
 ### Changed
 
+- The CLI now falls back through `--license-email`, `OPENALEX_EMAIL`, `NCBI_EMAIL`, and its built-in contact address, so free Crossref/Unpaywall, PubMed, and OpenAlex lookups run in a normal CLI invocation without a paid key. `--no-api` remains the explicit offline switch and also disables the cache and policy-page lookups.
 - Raw WoS funding text is now always written or overwritten in `wos_fund_text` when available. The generic PSIR `Funding` userfield is preserved and no longer suppresses `wos_fund_text`.
 - Documentation now distinguishes:
   - generic PSIR `Funding`
@@ -64,8 +65,11 @@ The format broadly follows Keep a Changelog, and the project uses semantic versi
 - Aligned package version: `__init__.py` and client `User-Agent` now report `0.5.0`, matching `pyproject.toml`.
 - Expanded funding extraction no longer crashes when `fund_ack` is `None` or malformed.
 - Clarified that `CABI` IDs may be stored as WoS IDs but are not eligible for Expanded `/id` lookup.
-- Updated test count and standard CI command to reflect the active test suite:
-  - `python -m pytest tests/ -v --ignore=tests/test_expanded.py`
+- The licence cache is now optional at runtime. If its parent directory cannot be created or the SQLite database cannot be opened (for example with Windows `[WinError 5] Access is denied` under `%USERPROFILE%\.psir-enrich`), enrichment continues without disk caching for that run and the CLI prints a stderr warning or the GUI displays one in the results panel. Other enrichment errors are still reported normally. Caller-supplied cache objects keep their existing lifecycle semantics.
+- Corrected the documented test command to run the active full suite instead of silently skipping a file:
+  - `python -m pytest tests/ -v`
+- CI now runs the full test suite on Python 3.10–3.13 across Linux, Windows, and macOS, followed by a CLI smoke test and an `app.py` import check.
+- Corrected operator documentation for optional credentials, CLI defaults, no-key and `--no-api` behavior, GUI password/secrets handling, licence-cache fallback and workarounds, selective-import settings, and current test/CI commands. Removed deployment claims for files and images that do not exist.
 
 ---
 

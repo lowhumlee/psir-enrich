@@ -54,8 +54,9 @@ with st.sidebar:
         type="password",
         help=(
             "Your WoS Starter API key from the Clarivate Developer Portal. "
-            "Leave blank to run in csl-only mode (no API calls). "
-            "Used for WoS UT and PubMed ID lookup."
+            "Used for WoS UT and PubMed ID lookup. Leave blank to disable "
+            "the Starter tier; other configured tiers, including local "
+            "allowlist licence resolution, still run."
         ),
     )
     if secrets_key:
@@ -78,7 +79,7 @@ with st.sidebar:
         type="password",
         help=(
             "Institutional WoS Expanded API key. Enables metadata fill: "
-            "abstract, keywords, pages/collation, volume, issue, "
+            "abstract, keywords, pages/collation, article number, volume, issue, "
             "WoS categories, research areas, "
             "KeyWords Plus and structured funding. "
             "This is a separate subscription from the Starter key above — "
@@ -104,9 +105,10 @@ with st.sidebar:
         value=scopus_default,
         type="password",
         help=(
-            "Elsevier Scopus API key. Fills missing Scopus ID (numeric format). "
-            "If abstract/keywords are missing, it will also use the Abstract Retrieval API "
-            "to fetch them. "
+            "Elsevier Scopus API key. Fills a missing Scopus ID (numeric format). "
+            "When needed, the Search API also returns PubMed IDs and article numbers. "
+            "If abstract, keywords, PubMed ID or article number are still missing "
+            "and a Scopus ID is known, the Abstract Retrieval API is used. "
             "Leave blank if you don't have a Scopus API key."
         ),
     )
@@ -135,12 +137,12 @@ with st.sidebar:
         help=(
             "Your real email address (not example.*). Crossref's polite pool "
             "and the Unpaywall API identify callers by email; the same address "
-            "is used for NCBI PubMed and OpenAlex lookups. Enables the license "
-            "tier, which looks up the CC license (cc-by, cc-by-nc, cc-by-sa, …) "
-            "for each DOI from the free Crossref and Unpaywall APIs and writes "
-            "the matching OMEGA licence term, plus the free PubMed and OpenAlex "
-            "publication-type lookups. Clear the field to skip the license "
-            "tier and both free publication-type lookups."
+            "is used for NCBI PubMed and OpenAlex lookups. Enables the article-level "
+            "CC license lookups (cc-by, cc-by-nc, cc-by-sa, …) from Crossref "
+            "and Unpaywall, plus the free PubMed and OpenAlex publication-type "
+            "lookups. Clear the field to disable Crossref, Unpaywall, PubMed and "
+            "OpenAlex; local allowlist licence resolution and any enabled Jisc "
+            "policy lookups can still run."
         ),
     )
     if license_secrets_email:
@@ -267,42 +269,66 @@ with st.sidebar:
 # --------------------------------------------------------------------------
 st.title("📚 OMEGA-PSIR enrichment")
 st.markdown(
-    "Upload a PSIR XML export, enrich each record with identifiers and metadata "
-    "from Clarivate, Scopus, Crossref, Unpaywall and PubMed APIs, then download a patch XML ready to re-import into PSIR."
+    "Upload a PSIR XML export, enrich records with identifiers and metadata "
+    "from Clarivate WoS, Elsevier Scopus, Crossref, Unpaywall, Jisc Open Policy "
+    "Finder, NCBI PubMed and OpenAlex, then download an XML containing the "
+    "records with at least one new enrichment value plus an audit CSV."
 )
 
-with st.expander("ℹ️ What this tool does — five tiers"):
+with st.expander("ℹ️ What this tool does — enrichment tiers"):
     st.markdown(
         """
+        **Already-enriched records.** Any record with a non-empty existing
+        `wos_*` free field — regardless of which tool wrote it — has the paid
+        Starter, Scopus and Expanded tiers skipped. Licence resolution and free
+        publication-type backfill still run.
+
+        **Tier 0 — free CSL promotion**
+
+        Before paid lookups, the tool promotes an existing WoS or Scopus
+        identifier from the record's `csl` JSON metadata when that identifier is
+        still missing. This runs without a paid API key.
+
+        ---
         **Tier 1 — Identifier enrichment (Starter API key)**
         
-        For every `<ns2:article>` in your input XML, the tool:
-         1. **Surveys** existing `<extid>` blocks — if WoSId and PubMedID are
-            both present the record is skipped (zero API calls).
-         2. **Promotes csl-WoS** — if the `csl` JSON field already contains a
-            `WOS:` ID, it's promoted for free (no API call).
-         3. **Looks up by DOI** — calls Clarivate `/documents?q=DO=<doi>` for
-            any record still missing identifiers.
-         4. **Falls back to UID lookup** — for records with a WoS UT but no
-            PMID, calls `/documents/{uid}`.
-         5. **Excludes meeting abstracts** from PubMed lookups (configurable).
+        For each record not skipped as already enriched, the tool:
+         1. **Surveys** existing fields — if WoSId and PubMedID are both present,
+            Starter makes no further calls. Other enabled tiers still run.
+         2. **Looks up by DOI** — calls Clarivate `/documents?q=DO=<doi>` while
+            a WoS ID or PubMed ID is still missing.
+         3. **Falls back to UID lookup** — for records with a WoS UT but no
+            PMID, calls `/documents/{uid}`. Unsupported UT prefixes are skipped.
+         4. **Skips PubMed PMID extraction** for WoS meeting abstracts
+            (configurable); other enabled tiers can still enrich those records.
          
         ---
         **Tier 2 — Scopus enrichment (Scopus API key)**
         
-        For each article missing a Scopus ID:
-         - Looks up the numeric **Scopus ID** via the Scopus Search API (by DOI or Title).
-         - If abstract/keywords are missing in PSIR, fetches them via the Abstract Retrieval API.
+        When a Scopus key is provided, for each record not skipped as already
+        enriched:
+         - Uses the Scopus Search API when the **Scopus ID**, **PubMed ID** or
+           **article number** is missing. A DOI search is used when a DOI exists.
+           Title search is a fallback only when no DOI exists and the Scopus ID
+           is still missing; it also requires at least one author surname.
+         - Uses the Abstract Retrieval API for any still-missing abstract,
+           keywords, PubMed ID or article number when a Scopus ID is known. It is
+           used directly when only those fields are missing.
          
         ---
         **Tier 3 — Metadata enrichment (Expanded API key)**
         
-        For each article that has a WoS UT, fetches the full WoS record and:
-         - Fills **abstract** and **author keywords** if missing in PSIR (skipped if Scopus already filled them).
-         - Fills **pages/collation**, **volume**, **issue** if missing.
-         - Always writes **WoS subject categories** and **research areas**.
-         - Always writes **WoS editions**, **KeyWords Plus**, and **early access date**.
-         - Writes **structured funding** in separate fields alongside the existing free-text Funding field.
+        For eligible WoS UTs and records not skipped as already enriched, fetches
+        the full WoS record and:
+         - Fills **abstract**, **author keywords**, **PubMed ID**,
+           **pages/collation**, **article number**, **volume** and **issue** only
+           when missing.
+         - Writes **WoS subject categories**, **research areas**, **KeyWords
+           Plus** and **structured funding** when Expanded returns non-empty
+           values; those userfields may replace existing values.
+         - Leaves the existing free-text **Funding** field untouched.
+         - The Expanded response also carries **WoS editions** and an
+           **early-access date**, but this version does not write them.
          
         ---
         **Tier 4 — License enrichment (Crossref, Unpaywall and Jisc Open Policy Finder)**
@@ -313,33 +339,39 @@ with st.expander("ℹ️ What this tool does — five tiers"):
         local allowlist (including **Varna Medical Forum**, **Scripta
         Scientifica Medica** and **Journal of IMAB**) or the Jisc Open Policy
         Finder policy is used by SHERPA ID, then ISSN. Conflicts retain both
-        values and are marked for review. Existing licences are overwritten by
-        the precedence result, and records enriched by earlier runs are
-        backfilled.
+        values and are marked for review. A resolved writable licence replaces
+        an existing licence; **closed**, **CC0** and unmapped licences are
+        audited but not written. Licence resolution still runs for
+        already-enriched records. Crossref/Unpaywall article checks require the
+        contact email; the local allowlist does not, and Jisc uses its own API
+        key or public-page option.
 
         ---
         **Tier 5 - Publication type (WoS pre-check -> PubMed -> WoS/Scopus -> OpenAlex -> existing -> title/abstract/keywords)**
 
-        Determines the OMEGA publication type for every article. A WoS
+        Runs when at least one publication-type source is configured (Starter,
+        Scopus, Expanded, PubMed or OpenAlex); otherwise it is skipped. A WoS
         `Meeting Abstract` overrides every other source, and an existing
         `Abstract` confirmed by WoS `Abstract` is kept without further checks.
         Otherwise **PubMed** classification is authoritative when available
         (specific types such as `Review` or `Case Reports` take precedence
         over `Journal Article`); then WoS and Scopus document types are
         consolidated. If those sources are still ambiguous, a **specific**
-        OpenAlex work type is used. A publication type already present in
-        PSIR is preserved before text heuristics, and an unsupported existing
-        type is left untouched. Only when the type is still absent are the
-        abstract, title, and keywords checked for cues. Generic OpenAlex
+        OpenAlex work type is used; OpenAlex requires an existing OpenAlex work
+        ID or a DOI and is not searched by title. A publication type already
+        present in PSIR is preserved before text heuristics, and an unsupported
+        existing type is left untouched. Only when the type is still absent are
+        the abstract, title, and keywords checked for cues. Generic OpenAlex
         `article` and unsupported types are ignored. When no source is
         convincing, the publication type is left **blank** instead of
-        defaulting to `Original article`. Works even for already-enriched
-        records without spending paid WoS/Scopus quota: PubMed and OpenAlex
-        are free, and WoS/Scopus document types are reused only when those
-        APIs were already queried for the record.
+        defaulting to `Original article`. Backfill also works for already-enriched
+        records without spending paid WoS/Scopus quota: PubMed and OpenAlex are
+        free, and WoS/Scopus document types are reused only when those APIs were
+        already queried for the record.
 
-        **Output**: a patch XML containing only the changed records, plus an
-        audit CSV showing every decision made for every article.
+        **Output**: an XML containing only records with at least one newly
+        written enrichment value (records with no changes or no resolved
+        enrichment are omitted), plus an audit CSV covering every input article.
         """
     )
 
@@ -352,7 +384,7 @@ if st.session_state.result is None:
     uploaded = st.file_uploader(
         "📄 Upload PSIR XML export",
         type=["xml"],
-        help="The XML exported from PSIR Admin → Publications → Export.",
+        help="The XML export file from OMEGA-PSIR.",
     )
 
     if uploaded is not None:
@@ -434,6 +466,8 @@ else:
     timestamp = st.session_state.timestamp
 
     st.markdown("## ✅ Done")
+    if result.cache_warning:
+        st.warning(result.cache_warning)
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Articles in input", result.n_articles)
@@ -442,6 +476,7 @@ else:
         result.n_api_errors + result.n_expanded_errors
         + result.n_scopus_errors + result.n_license_errors
         + result.n_pubmed_errors + result.n_openalex_errors
+        + result.n_policy_errors
     )
     c3.metric(
         "API errors",
@@ -450,13 +485,14 @@ else:
         delta_color="inverse",
     )
 
-    c4, c5, c6, c7, c8, c9 = st.columns(6)
+    c4, c5, c6, c7, c8, c9, c10 = st.columns(7)
     c4.metric("Starter API calls", result.n_api_calls)
     c5.metric("Expanded API calls", result.n_expanded_calls)
     c6.metric("Scopus API calls", result.n_scopus_calls)
     c7.metric("License API calls", result.n_license_calls)
     c8.metric("PubMed API calls", result.n_pubmed_calls)
     c9.metric("OpenAlex API calls", result.n_openalex_calls)
+    c10.metric("Policy API calls", result.n_policy_calls)
 
     if total_errors > 0:
         st.warning(
@@ -466,20 +502,31 @@ else:
 
     if result.n_enriched == 0:
         st.info(
-            "No records needed enrichment — all articles already have "
-            "all available fields. Nothing to import."
+            "No records had a newly written enrichment value in this run. "
+            "Records with no changes, unresolved lookups or skipped tiers are "
+            "not in the XML; check the audit CSV before concluding they are "
+            "already complete. There is nothing to import."
         )
 
     with st.expander("📋 How to import into PSIR", expanded=(result.n_enriched > 0)):
         st.markdown(
             """
-            1. Go to **PSIR Admin → Publications → Import**
-            2. Select the **XML** tab
+            1. Go to **Admin Functions → Import → Import** (tested in PSIR
+               5.2.12)
+            2. Select the **XML** tab. Select it before configuring anything else,
+               because changing the source resets the import settings.
             3. Set:
                - **Update record action**: `overwrite`
-               - **Update external identifiers**: ✅ **CHECKED** ← critical
-               - **Default field update action**: `overwrite`
-            4. Upload the downloaded XML file below
+               - **Update external identifiers**: **UNCHECKED**
+               - **Default field update action**: **Overwrite if not empty**
+            4. Upload the corrected `psir-enrich-fields.xsl` stylesheet through
+               **+ XSL transform file**, then upload the downloaded XML through
+               **+ Upload XML file**.
+            5. Check the import result before treating it as finished.
+
+            This is the selective-import workflow described in `DEPLOY.md` and
+            `samples/selective-import/README.md`. It preserves fields that the
+            XSL does not select. Do not import this XML without the XSL.
             """
         )
 
@@ -488,9 +535,9 @@ else:
 
     with dc1:
         xml_label = (
-            f"⬇ Patch XML  ({result.n_enriched} enriched record(s))"
+            f"⬇ Enrichment XML  ({result.n_enriched} record(s))"
             if result.n_enriched > 0
-            else "⬇ Patch XML  (nothing to download)"
+            else "⬇ Enrichment XML  (nothing to download)"
         )
         st.download_button(
             label=xml_label,
@@ -501,8 +548,9 @@ else:
             disabled=(result.n_enriched == 0),
         )
         st.caption(
-            f"Contains only the {result.n_enriched} enriched record(s) "
-            f"(not all {result.n_articles}). Import with settings above."
+            f"Contains only the {result.n_enriched} record(s) with at least "
+            f"one new enrichment value (not all {result.n_articles} input "
+            "articles). Import using the selective XSL workflow above."
         )
 
     with dc2:
@@ -515,7 +563,8 @@ else:
         )
         st.caption(
             "All input records with match type, new IDs, metadata gaps filled, "
-            "WoS categories, publication-type decisions, and any error notes."
+            "WoS classification, licence and publication-type decisions, policy "
+            "lookups, and any error notes."
         )
 
     st.markdown("### 📋 Audit table")
@@ -526,7 +575,7 @@ else:
         column_config={
             "enriched": st.column_config.CheckboxColumn(
                 "→ XML",
-                help="True if this record is in the patch XML",
+                help="True if this record is in the enrichment XML",
             ),
             "skipped_pmid": st.column_config.CheckboxColumn(
                 "Skip PMID",
@@ -590,10 +639,12 @@ else:
 
 st.markdown("---")
 st.caption(
-    "Built for OMEGA-PSIR 4.6.4 · "
+    "Built for OMEGA-PSIR 4.6.4 (MU-Varna IDs); selective-import workflow "
+    "tested on 5.2.12 · "
     "Clarivate WoS Starter API · "
     "Clarivate WoS Expanded API · "
     "Elsevier Scopus API · "
     "Crossref · Unpaywall · "
+    "Jisc Open Policy Finder · "
     "NCBI PubMed · OpenAlex"
 )

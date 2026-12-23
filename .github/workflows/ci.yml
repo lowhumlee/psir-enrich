@@ -29,7 +29,7 @@ jobs:
           pip install -e ".[dev,gui]"
 
       - name: Run unit tests
-        run: python -m pytest tests/ -v --ignore=tests/test_expanded.py
+        run: python -m pytest tests/ -v
 
       - name: Smoke test the CLI
         shell: bash

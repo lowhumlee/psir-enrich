@@ -3,23 +3,31 @@
 This module is API-free: it knows about the PSIR XML format and per-article
 state, but does not call Clarivate, Elsevier or any other external service.
 
-Output strategy (v0.3.x+)
-    The output XML is a `<collection>` containing only the records that were
-    enriched.  Each enriched article is a deep copy of the original with new
-    fields, extids, and free-key fields added or updated in-place.  Import
-    into PSIR with:
-        Tab: XML
+Output strategy
+    The output XML is a `<collection>` containing only articles that received
+    at least one newly written enrichment value.  Each included article is a deep copy
+    of the original with new fields, extids, and free-key fields added or
+    updated in-place.  Unchanged, unresolved, and skipped records are omitted
+    from the XML but remain in the audit CSV.  Import into PSIR selectively:
+        Tab: XML (select it first)
         Update record action: overwrite
-        Update external identifiers: CHECKED
-        Default field update action: overwrite
+        Update external identifiers: UNCHECKED
+        Default field update action: Overwrite if not empty
+        Upload samples/selective-import/psir-enrich-fields.xsl, then the enriched XML
 
 Enrichment ladder
-    Tier 0   csl promotion           free (WoS UT, PMID, Scopus ID from CSL)
-    Tier S   Starter API lookup      WoSId + PubMedID          (Starter key)
-    Tier SC  Scopus API lookup       ScopusId + PubMedID + articleNo + metadata
+    Tier 0   CSL promotion           free (WoS UT, Scopus ID from CSL JSON)
+    Tier S1  Starter DOI lookup      WoSId + PubMedID          (Starter key)
+    Tier S2  Starter UID lookup      PubMedID for a known UT   (Starter key)
+    Tier SC  Scopus lookup           ScopusId + PubMedID + articleNo + metadata
     Tier X   Expanded full record    metadata, abstract, keywords, categories,
                                      funding, pages, ...       (Expanded key)
     Tier L   License lookup          effective licence + audit  (Crossref/Unpaywall, allowlist, Jisc)
+    Tier P   Publication type        OMEGA publication_type (WoS/Scopus/PubMed/
+                                     OpenAlex and text cues; no paid extra quota)
+
+    Records detected as already enriched still run Tiers L and P when their
+    sources are configured, but skip the paid identifier and metadata tiers.
 """
 from __future__ import annotations
 
@@ -1239,7 +1247,7 @@ def _apply_publication_type(article, state: ArticleState) -> None:
 
 
 def inject_expanded_metadata(article, state: ArticleState) -> None:
-    """Apply all metadata enrichment to the article element in-place."""
+    """Apply the state's new metadata, licence and publication-type blocks."""
     # --- Abstract ---
     if state.new_abstractEN:
         _set_or_create_text_element(article, "abstractEN", state.new_abstractEN)
@@ -1319,11 +1327,15 @@ def build_full_output_xml(
     states: list,
     input_label: str = "input.xml",
 ) -> tuple[etree._ElementTree, int]:
-    """Return a new <collection> containing only the enriched articles.
+    """Return a new <collection> containing only articles with new enrichment values.
 
-    Each enriched article is a deep copy of the original with new extid
-    blocks and metadata fields inserted in-place.  Articles that needed no
-    changes are omitted.
+    Each included article is a deep copy of the original with new extid
+    blocks and metadata fields inserted in-place.  Omitted articles may be
+    unchanged, unresolved, or skipped; omission does not prove completeness.
+    The audit CSV still contains every input article.
+
+    Membership is based on newly applied values recorded by
+    :meth:`ArticleState.was_enriched`, not merely on an attempted action.
 
     Returns (tree, n_enriched).
     """

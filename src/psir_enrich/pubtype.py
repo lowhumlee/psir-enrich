@@ -9,8 +9,9 @@ The source hierarchy mirrors the requested rules:
 3. PubMed ``PublicationType`` values are authoritative.
 4. Otherwise a consolidated WoS / Scopus document type is used.
 5. Otherwise a specific OpenAlex work type is used.
-6. Otherwise title, abstract and keyword cues are used as a guess.
-7. Otherwise a valid existing OMEGA classification is preserved.
+6. Otherwise a valid existing OMEGA classification is preserved.
+7. Title, abstract and keyword cues are used only when no existing type is
+   available.
 8. With no evidence the classification is left blank: there is no default.
 
 Generic OpenAlex ``article`` is ignored, so ambiguous works are not forced

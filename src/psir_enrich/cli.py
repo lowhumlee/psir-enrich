@@ -23,22 +23,23 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="psir-enrich",
         description=(
-            "Enrich an OMEGA-PSIR XML export with WoS Identifiers, "
-            "PubMed IDs, Scopus IDs, CC license information, and "
-            "publication types via Clarivate, Elsevier, Crossref, "
-            "Unpaywall and NCBI PubMed APIs. "
-            "Produces a full-fidelity output XML ready for re-import into PSIR, "
+            "Enrich an OMEGA-PSIR XML export with WoS identifiers, PubMed IDs, "
+            "Scopus IDs, abstract/metadata, effective licences and publication "
+            "types via Clarivate WoS, Elsevier Scopus, Crossref, Unpaywall, "
+            "Jisc Open Policy Finder, NCBI PubMed and OpenAlex. Produces an XML "
+            "collection of records with at least one new enrichment value for "
+            "selective import using the XSL supplied in samples/selective-import, "
             "plus an audit CSV."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Examples:\n"
-            "  Dry run, no API:\n"
+            "  Offline run, no external API calls:\n"
             "    psir-enrich -i in.xml -o enriched.xml --no-api\n\n"
             "  Real run with keys from env:\n"
             "    export WOS_API_KEY=abc123\n"
             "    export SCOPUS_API_KEY=def456\n"
-            "    export OPENALEX_EMAIL=you@mu-varna.bg\n"
+            "    export OPENALEX_EMAIL=you@your-institution.org\n"
             "    psir-enrich -i in.xml -o enriched.xml --plan subscriber\n\n"
             "Or run the web GUI:\n"
             "    streamlit run app.py\n"
@@ -48,11 +49,13 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--input", "-i", required=True, type=Path,
                    help="Input PSIR XML")
     p.add_argument("--output", "-o", required=True, type=Path,
-                   help="Output XML (patch collection)")
+                   help="Output XML collection of records with at least one new enrichment value")
     p.add_argument("--report", "-r", type=Path, default=None,
-                   help="Audit CSV (default: <output>.audit.csv)")
+                   help="Audit CSV (default: <output stem>.audit.csv)")
     p.add_argument("--no-api", action="store_true",
-                   help="Skip all API calls — csl extraction only")
+                   help="Skip external API calls, network journal-policy lookups "
+                        "and caching; CSL identifier promotion and the built-in "
+                        "licence allowlist still run")
     
     # Starter API
     p.add_argument("--api-base", default=None,
@@ -70,11 +73,11 @@ def _build_parser() -> argparse.ArgumentParser:
                    
     # License tier (free Crossref/Unpaywall APIs — needs a real contact email)
     p.add_argument("--license-email", default=None,
-                   help="Contact email for Crossref/Unpaywall license tier, "
-                        "PubMed publication-type lookups (authoritative "
-                        "unless WoS settles the type), and supplemental "
-                        "OpenAlex work-type lookups "
-                        "(default: env OPENALEX_EMAIL, then NCBI_EMAIL)")
+                   help="Contact email for Crossref/Unpaywall licence lookups, "
+                        "PubMed publication-type lookups (authoritative unless "
+                        "WoS settles the type), and supplemental OpenAlex "
+                        "work-type lookups (default: env OPENALEX_EMAIL, then "
+                        "NCBI_EMAIL, then the built-in contact address)")
     p.add_argument("--license-rate-limit", type=float, default=0.1,
                    help="Min seconds between Crossref/Unpaywall calls (default 0.1)")
     p.add_argument("--license-cache", type=Path, default=None,
@@ -92,11 +95,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p.add_argument("--plan", choices=tuple(DEFAULT_INTERVALS),
                    default="subscriber",
-                   help="Plan tier — sets default rate limit for Starter")
+                   help="Plan tier; sets default rate limit for Starter")
     p.add_argument("--rate-limit", type=float, default=None,
                    help="Override min seconds between Starter API calls")
     p.add_argument("--include-meeting-abstracts-pmid", action="store_true",
-                   help="Don't skip meeting abstracts for PubMed lookup")
+                   help="Include WoS meeting abstracts in PubMed PMID lookup "
+                        "(default: skipped)")
     return p
 
 def _print_progress(i: int, total: int, state) -> None:
@@ -139,8 +143,9 @@ def main(argv: Optional[list] = None) -> int:
             license_cache_path = args.license_cache or default_cache_path()
 
         if not any([api_key, expanded_api_key, scopus_api_key]):
-            print("WARNING: no WoS/Scopus API keys supplied. "
-                  "Running in csl+license mode (license tier still active).")
+            print("WARNING: no WoS/Scopus API keys supplied. Paid tiers are "
+                  "disabled; free licence and publication-type lookups and "
+                  "the built-in licence allowlist still run.")
 
     rate = args.rate_limit if args.rate_limit is not None \
         else DEFAULT_INTERVALS[args.plan]
@@ -164,6 +169,8 @@ def main(argv: Optional[list] = None) -> int:
         progress_cb=_print_progress,
     )
     print(f"\nLoaded {result.n_articles} articles")
+    if result.cache_warning:
+        print(f"WARNING: {result.cache_warning}", file=sys.stderr)
     
     if api_key:
         print(f"Starter API calls: {result.n_api_calls}, errors: {result.n_api_errors}")
@@ -183,18 +190,25 @@ def main(argv: Optional[list] = None) -> int:
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_bytes(result.output_xml_bytes)
-    print(f"\nOutput XML : {args.output}  ({result.n_enriched} article(s) enriched)")
+    print(f"\nOutput XML : {args.output}  "
+          f"({result.n_enriched} article(s) with at least one new "
+          "enrichment value)")
 
     result.audit_df.to_csv(args.report, index=False, encoding="utf-8-sig")
     print(f"Audit CSV  : {args.report}")
-    print(f"\nSummary: {result.n_enriched} enriched, "
-          f"{result.n_articles - result.n_enriched} already complete")
+    omitted = result.n_articles - result.n_enriched
+    print(f"\nSummary: {result.n_enriched} with at least one new enrichment "
+          f"value, {omitted} unchanged/unresolved/skipped and omitted from XML "
+          "(see audit CSV)")
 
-    print("\nPSIR import settings:")
-    print("  Tab: XML")
+    print("\nPSIR selective import settings:")
+    print("  Tab: XML (select it before configuring other settings)")
     print("  Update record action: overwrite")
-    print("  Update external identifiers: CHECKED <- important")
-    print("  Default field update action: overwrite")
+    print("  Update external identifiers: UNCHECKED")
+    print("  Default field update action: Overwrite if not empty")
+    print("  Upload psir-enrich-fields.xsl via + XSL transform file, then "
+          "this XML via + Upload XML file")
+    print("  See DEPLOY.md and samples/selective-import/README.md")
 
     return 0
 
